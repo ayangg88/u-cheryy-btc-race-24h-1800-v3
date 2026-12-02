@@ -144,7 +144,6 @@ interface TrendLeg {
   qty: bigint;
   entryRef: bigint; // fill price of the entry buy
   peak: bigint; // running highest close since entry
-  armed: boolean; // trailing stop armed (+300 bps over entry)
 }
 interface DipLot {
   id: number;
@@ -193,7 +192,7 @@ function applyFills(batch: Batch): void {
     const price = BigInt(fill.price);
     if (p === undefined) continue; // schedule fill: the position map owns it
     if (p.kind === 'trend-buy') {
-      trend = { qty, entryRef: price, peak: price, armed: false };
+      trend = { qty, entryRef: price, peak: price };
     } else if (p.kind === 'dip-buy') {
       dipLots.push({ id: p.lotId ?? 0, qty, entryRef: price, buyIdx: p.buyIdx ?? 0 });
     } else if (p.kind === 'trend-sell') {
@@ -248,7 +247,7 @@ function liveOrders(state: BarsState, idx: number, close: bigint, up: boolean): 
   // of leaving it unmanaged to the end-of-window flatten.
   if (trend === null && dipLots.length === 0) {
     const held = positionQty(state);
-    if (held > 0n) trend = { qty: held, entryRef: close, peak: close, armed: false };
+    if (held > 0n) trend = { qty: held, entryRef: close, peak: close };
   }
   const closeNum = Number(close);
   let plannedSpend = 0n;
@@ -256,9 +255,13 @@ function liveOrders(state: BarsState, idx: number, close: bigint, up: boolean): 
   // --- exits: trend leg first, then dip lots
   if (trend !== null) {
     if (close > trend.peak) trend.peak = close;
-    if (!trend.armed && close * 10000n >= trend.entryRef * 10300n) trend.armed = true;
+    // The trailing stop is live only while the close still holds +300 bps
+    // over the entry: it must NOT be a latch. A mid-rally dip that retraces
+    // below the arm line disarms it, so a 60 bps pullback off the peak on
+    // the way back down cannot shake the bot out before the real reversal.
+    const trailLive = close * 10000n >= trend.entryRef * 10300n;
     let reason: 'trail' | 'stop' | 'cross' | null = null;
-    if (trend.armed && close * 10000n <= trend.peak * 9940n) reason = 'trail';
+    if (trailLive && close * 10000n <= trend.peak * 9940n) reason = 'trail';
     else if (close * 10000n <= trend.entryRef * 9800n) reason = 'stop';
     else if (!up) reason = 'cross';
     if (reason !== null) {
