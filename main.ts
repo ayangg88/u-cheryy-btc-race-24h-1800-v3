@@ -242,6 +242,14 @@ function scheduleOrders(state: BarsState, idx: number): OrderInput[] {
 function liveOrders(state: BarsState, idx: number, close: bigint, up: boolean): OrderInput[] {
   const orders: OrderInput[] = [];
   if (idx >= LAST_IDX) return orders;
+  // Orphan-position guard: if the bot holds a position no leg book owns
+  // (schedule trades ran before a mid-window mode switch), adopt it as a
+  // trend leg at the current close so the exit rules can manage it instead
+  // of leaving it unmanaged to the end-of-window flatten.
+  if (trend === null && dipLots.length === 0) {
+    const held = positionQty(state);
+    if (held > 0n) trend = { qty: held, entryRef: close, peak: close, armed: false };
+  }
   const closeNum = Number(close);
   let plannedSpend = 0n;
 
@@ -341,7 +349,12 @@ await runBars({
       ema96.update(closeNum, 96);
       ema200.update(closeNum, 200);
     }
-    if (devMode) return scheduleOrders(state, idx);
+    if (devMode) {
+      // Keep the level tracker warm even while the schedule runs, so a
+      // mid-window mode switch reads the current level, not a stale one.
+      if (close !== null && ema90.v !== null && ema200.v !== null) prevUp = ema90.v > ema200.v;
+      return scheduleOrders(state, idx);
+    }
     if (close === null) return [];
     const up = ema90.v! > ema200.v!;
     const orders = liveOrders(state, idx, close, up);
